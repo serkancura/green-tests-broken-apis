@@ -1,0 +1,19 @@
+name = "meetup-rsvp-api"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+# Custom domain (serkancura.com zone must be in the same Cloudflare account)
+routes = [
+  { pattern = "rsvp.serkancura.com", custom_domain = true }
+]
+
+[vars]
+# "on"  -> 4 planted bugs are active (demo default)
+# "off" -> API behaves exactly as openapi.yaml describes
+BUGS = "on"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "meetup-rsvp"
+# Replace with the id printed by: npx wrangler d1 create meetup-rsvp
+database_id = "e8b19630-ff8e-4449-ac93-6bc52f09cbb3"

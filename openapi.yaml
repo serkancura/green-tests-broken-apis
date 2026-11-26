@@ -1,0 +1,242 @@
+openapi: 3.0.3
+info:
+  title: Meetup RSVP API
+  version: 1.0.0
+  description: |
+    A small API for creating meetup events and managing RSVPs.
+
+    ## Business rules
+    1. **Capacity.** An event has a fixed `capacity`. Once the number of
+       `confirmed` RSVPs equals `capacity`, new RSVPs are still accepted
+       (`201`) but get `status: waitlisted` and a `waitlist_position`.
+       `confirmed_count` can never exceed `capacity`.
+    2. **One RSVP per email.** An email can hold at most one active
+       (`confirmed` or `waitlisted`) RSVP per event. A second attempt returns
+       `409 ALREADY_REGISTERED`. Emails are case-insensitive.
+    3. **Cancellation frees a seat.** Cancelling a `confirmed` RSVP decreases
+       `confirmed_count` by one, and the first `waitlisted` RSVP (if any) is
+       promoted to `confirmed`. If nobody is waiting, `remaining` increases
+       by one.
+    4. **Valid emails only.** `email` must be a syntactically valid address,
+       otherwise `400 INVALID_EMAIL`.
+
+    `remaining` is always `capacity - confirmed_count`.
+servers:
+  - url: https://rsvp.serkancura.com
+    description: Production (Cloudflare Workers)
+  - url: http://localhost:8787
+    description: Local (wrangler dev)
+tags:
+  - name: Events
+  - name: RSVPs
+paths:
+  /events:
+    post:
+      tags: [Events]
+      operationId: createEvent
+      summary: Create an event
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEventRequest'
+            example:
+              title: Agents & APIs Istanbul
+              capacity: 3
+              starts_at: '2026-11-28T18:30:00+03:00'
+      responses:
+        '201':
+          description: Event created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '400':
+          description: Validation error (`INVALID_BODY`, `INVALID_TITLE`, `INVALID_CAPACITY`, `INVALID_STARTS_AT`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /events/{eventId}:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+    get:
+      tags: [Events]
+      operationId: getEvent
+      summary: Get an event with live seat counts
+      responses:
+        '200':
+          description: The event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '404':
+          description: '`EVENT_NOT_FOUND`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /events/{eventId}/rsvp:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+    post:
+      tags: [RSVPs]
+      operationId: createRsvp
+      summary: RSVP to an event
+      description: |
+        Returns `status: confirmed` while seats are available, otherwise
+        `status: waitlisted` with a 1-based `waitlist_position`.
+        See business rules 1, 2 and 4.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRsvpRequest'
+            example:
+              email: ayse@example.com
+              name: Ayşe Yılmaz
+      responses:
+        '201':
+          description: RSVP accepted (confirmed or waitlisted)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rsvp'
+        '400':
+          description: Validation error (`INVALID_BODY`, `INVALID_NAME`, `INVALID_EMAIL`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '`EVENT_NOT_FOUND`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`ALREADY_REGISTERED` - this email already has an active RSVP'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /events/{eventId}/rsvp/{email}:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+      - name: email
+        in: path
+        required: true
+        description: URL-encoded email of the attendee
+        schema:
+          type: string
+    delete:
+      tags: [RSVPs]
+      operationId: cancelRsvp
+      summary: Cancel an RSVP
+      description: See business rule 3.
+      responses:
+        '204':
+          description: RSVP cancelled
+        '404':
+          description: '`EVENT_NOT_FOUND` or `RSVP_NOT_FOUND`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  parameters:
+    EventId:
+      name: eventId
+      in: path
+      required: true
+      schema:
+        type: string
+        example: evt_3f9a1c2b7d4e
+  schemas:
+    CreateEventRequest:
+      type: object
+      required: [title, capacity, starts_at]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        starts_at:
+          type: string
+          format: date-time
+    Event:
+      type: object
+      required: [id, title, capacity, starts_at, confirmed_count, waitlist_count, remaining]
+      properties:
+        id:
+          type: string
+          pattern: '^evt_[a-f0-9]{12}$'
+        title:
+          type: string
+        capacity:
+          type: integer
+        starts_at:
+          type: string
+          format: date-time
+        confirmed_count:
+          type: integer
+          minimum: 0
+          description: Never greater than `capacity`.
+        waitlist_count:
+          type: integer
+          minimum: 0
+        remaining:
+          type: integer
+          minimum: 0
+          description: Always `capacity - confirmed_count`.
+    CreateRsvpRequest:
+      type: object
+      required: [email, name]
+      properties:
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+          minLength: 1
+    Rsvp:
+      type: object
+      required: [event_id, email, name, status, created_at]
+      properties:
+        event_id:
+          type: string
+        email:
+          type: string
+          format: email
+          description: Lower-cased
+        name:
+          type: string
+        status:
+          type: string
+          enum: [confirmed, waitlisted]
+        waitlist_position:
+          type: integer
+          minimum: 1
+          description: Present only when `status` is `waitlisted`.
+        created_at:
+          type: string
+          format: date-time
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
